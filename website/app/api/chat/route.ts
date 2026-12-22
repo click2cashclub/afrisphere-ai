@@ -1293,6 +1293,9 @@ function enforceDestinations(
 export async function POST(
   req: NextRequest
 ) {
+  const requestStartedAt = Date.now();
+  let geminiDurationMs = 0;
+
   try {
     /*
      * ------------------------------------------------------
@@ -1472,6 +1475,7 @@ export async function POST(
             apiKey,
           });
 
+        const geminiStartedAt = Date.now();
         const response =
           await ai.models.generateContent(
             {
@@ -1609,6 +1613,7 @@ The "followUpQuestions" array must contain at most one useful question.`,
               },
             }
           );
+        geminiDurationMs = Date.now() - geminiStartedAt;
 
         const rawResponse =
           response.text?.trim() ?? "";
@@ -2143,12 +2148,24 @@ The "followUpQuestions" array must contain at most one useful question.`,
       followUpQuestions,
     };
 
-    return NextResponse.json(
+    const totalDurationMs = Date.now() - requestStartedAt;
+    console.info("[Zuri performance]", {
+      geminiDurationMs: geminiDurationMs || null,
+      totalDurationMs,
+      usedGemini: geminiAvailable,
+      historyMessages: safeHistory.length,
+    });
+
+    const apiResponse = NextResponse.json(
       responseData,
       {
         status: 200,
       }
     );
+    apiResponse.headers.set("Server-Timing", `gemini;dur=${geminiDurationMs}, total;dur=${totalDurationMs}`);
+    apiResponse.headers.set("X-Zuri-Generation-Ms", String(geminiDurationMs));
+    apiResponse.headers.set("X-Zuri-Total-Ms", String(totalDurationMs));
+    return apiResponse;
   } catch (error) {
     /*
      * ------------------------------------------------------
