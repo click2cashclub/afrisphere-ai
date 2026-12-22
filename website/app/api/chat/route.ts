@@ -790,6 +790,42 @@ ${lines.join("\n\n")}
 
 /*
 |--------------------------------------------------------------------------
+| VERIFIED HOTEL CONTEXT
+|--------------------------------------------------------------------------
+*/
+
+function buildHotelContext(
+  message: string
+): string {
+  const hotels = getVerifiedHotels(message);
+
+  if (hotels.length === 0) {
+    return `
+There are currently no verified hotel records matching this request.
+Do not invent hotel names or property details. Explain that the traveller
+should confirm suitable local accommodation from current trusted sources.
+`;
+  }
+
+  const lines = hotels.map((hotel) => [
+    `NAME: ${hotel.name}`,
+    `LOCATION: ${hotel.location ?? "Not supplied"}`,
+    `DESCRIPTION: ${hotel.description ?? "Not supplied"}`,
+    `PRICE RANGE: ${hotel.priceRange ?? "Not supplied"}`,
+    `REASONS: ${hotel.reasons?.join(" | ") ?? "Not supplied"}`,
+  ].join("\n"));
+
+  return `
+VERIFIED HOTELS FOR THIS REQUEST
+
+Only recommend properties from this list. Do not invent property details.
+
+${lines.join("\n\n")}
+`;
+}
+
+/*
+|--------------------------------------------------------------------------
 | LOCAL FALLBACK ANSWER
 |--------------------------------------------------------------------------
 */
@@ -1348,11 +1384,25 @@ export async function POST(
      */
 
     const restaurantContext =
-      isFoodRequest
+      isFoodRequest || isTripPlanningRequest
         ? buildRestaurantContext(
             message
           )
         : "";
+
+    const hotelContext =
+      isHotelRequest || isTripPlanningRequest
+        ? buildHotelContext(
+            message
+          )
+        : "";
+
+    const verifiedContext = [
+      restaurantContext,
+      hotelContext,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     /*
      * Structured data is returned with the answer in the same Gemini
@@ -1408,8 +1458,8 @@ export async function POST(
                 text:
                   message +
                   (
-                    restaurantContext
-                      ? `\n\n${restaurantContext}`
+                    verifiedContext
+                      ? `\n\n${verifiedContext}`
                       : ""
                   ),
               },
@@ -1585,36 +1635,72 @@ The "followUpQuestions" array must contain at most one useful question.`,
             );
           }
 
+          const parsedTrip =
+            parsed.trip &&
+            typeof parsed.trip === "object"
+              ? Object.fromEntries(
+                  Object.entries(parsed.trip).filter(
+                    ([, value]) =>
+                      value !== "" &&
+                      value !== null &&
+                      value !== undefined &&
+                      value !== 0
+                  )
+                ) as TripSummary
+              : {};
+
           structuredData = {
-            trip:
-              parsed.trip &&
-              typeof parsed.trip === "object"
-                ? parsed.trip
-                : {},
+            trip: parsedTrip,
 
             destinations:
               Array.isArray(parsed.destinations)
-                ? parsed.destinations
+                ? parsed.destinations.filter(
+                    (item) =>
+                      item &&
+                      typeof item.name === "string" &&
+                      item.name.trim()
+                  )
                 : [],
 
             hotels:
               Array.isArray(parsed.hotels)
-                ? parsed.hotels
+                ? parsed.hotels.filter(
+                    (item) =>
+                      item &&
+                      typeof item.name === "string" &&
+                      item.name.trim()
+                  )
                 : [],
 
             restaurants:
               Array.isArray(parsed.restaurants)
-                ? parsed.restaurants
+                ? parsed.restaurants.filter(
+                    (item) =>
+                      item &&
+                      typeof item.name === "string" &&
+                      item.name.trim()
+                  )
                 : [],
 
             experiences:
               Array.isArray(parsed.experiences)
-                ? parsed.experiences
+                ? parsed.experiences.filter(
+                    (item) =>
+                      item &&
+                      typeof item.name === "string" &&
+                      item.name.trim()
+                  )
                 : [],
 
             followUpQuestions:
               Array.isArray(parsed.followUpQuestions)
                 ? parsed.followUpQuestions
+                    .filter(
+                      (question) =>
+                        typeof question === "string" &&
+                        question.trim()
+                    )
+                    .slice(0, 1)
                 : [],
           };
 
