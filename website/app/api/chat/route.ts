@@ -1,7 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 import { NextRequest, NextResponse } from "next/server";
 
-import { extractTravelData } from "./extractTravelData";
 import { getDestinationRecommendations } from "@/lib/destinationRecommendations";
 import restaurantsData from "@/lib/restaurants";
 import hotelsData from "@/lib/hotels";
@@ -1340,7 +1339,7 @@ export async function POST(
               "string" &&
             item.text.trim()
         )
-        .slice(-20);
+        .slice(-12);
 
     /*
      * ------------------------------------------------------
@@ -1354,6 +1353,19 @@ export async function POST(
             message
           )
         : "";
+
+    /*
+     * Structured data is returned with the answer in the same Gemini
+     * request. This avoids a second serial model call.
+     */
+    let structuredData = {
+      trip: {} as TripSummary,
+      destinations: [] as Destination[],
+      hotels: [] as Recommendation[],
+      restaurants: [] as Recommendation[],
+      experiences: [] as Experience[],
+      followUpQuestions: [] as string[],
+    };
 
     /*
      * ------------------------------------------------------
@@ -1419,22 +1431,194 @@ export async function POST(
               contents,
 
               config: {
-                systemInstruction:
-                  ZURI_SYSTEM_INSTRUCTION,
+                systemInstruction: `${ZURI_SYSTEM_INSTRUCTION}
+
+STRUCTURED RESPONSE REQUIREMENT
+
+Return one JSON object matching the response schema.
+Put the complete, user-facing Zuri answer in the "answer" field as Markdown.
+Populate the structured fields from the same answer and the user's request.
+Do not invent facts, prices, ratings, availability, addresses or business details.
+Only include restaurant and hotel names that appear in the verified application context.
+For a focused food, hotel or experience question, leave unrelated categories empty.
+For a trip-planning request, extract the itinerary's destinations, experiences and
+verified recommendations. Use empty strings or arrays when information is unavailable.
+The "followUpQuestions" array must contain at most one useful question.`,
 
                 temperature:
                   0.5,
+
+                responseMimeType:
+                  "application/json",
+
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    answer: {
+                      type: Type.STRING,
+                    },
+                    trip: {
+                      type: Type.OBJECT,
+                      properties: {
+                        country: { type: Type.STRING },
+                        duration: { type: Type.NUMBER },
+                        travelStyle: { type: Type.STRING },
+                        transport: { type: Type.STRING },
+                        budget: { type: Type.STRING },
+                        accommodation: { type: Type.STRING },
+                        activities: { type: Type.STRING },
+                        food: { type: Type.STRING },
+                        transportCost: { type: Type.STRING },
+                        dailyEstimate: { type: Type.STRING },
+                        bestFor: { type: Type.STRING },
+                        matchScore: { type: Type.STRING },
+                      },
+                      required: [
+                        "country", "duration", "travelStyle", "transport",
+                        "budget", "accommodation", "activities", "food",
+                        "transportCost", "dailyEstimate", "bestFor", "matchScore",
+                      ],
+                    },
+                    destinations: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING },
+                          type: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                        },
+                        required: ["name", "type", "description"],
+                      },
+                    },
+                    hotels: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                          rating: { type: Type.STRING },
+                          priceRange: { type: Type.STRING },
+                          location: { type: Type.STRING },
+                          reasons: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                        },
+                        required: [
+                          "name", "description", "rating",
+                          "priceRange", "location", "reasons",
+                        ],
+                      },
+                    },
+                    restaurants: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                          rating: { type: Type.STRING },
+                          priceRange: { type: Type.STRING },
+                          location: { type: Type.STRING },
+                          reasons: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                        },
+                        required: [
+                          "name", "description", "rating",
+                          "priceRange", "location", "reasons",
+                        ],
+                      },
+                    },
+                    experiences: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                          duration: { type: Type.STRING },
+                          bestTime: { type: Type.STRING },
+                        },
+                        required: ["name", "description", "duration", "bestTime"],
+                      },
+                    },
+                    followUpQuestions: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: [
+                    "answer", "trip", "destinations", "hotels",
+                    "restaurants", "experiences", "followUpQuestions",
+                  ],
+                },
               },
             }
           );
 
-        reply =
-          response.text?.trim() ??
-          "";
+        const rawResponse =
+          response.text?.trim() ?? "";
 
-        if (reply) {
-          geminiAvailable =
-            true;
+        if (rawResponse) {
+          const parsed = JSON.parse(rawResponse) as {
+            answer?: unknown;
+            trip?: TripSummary;
+            destinations?: Destination[];
+            hotels?: Recommendation[];
+            restaurants?: Recommendation[];
+            experiences?: Experience[];
+            followUpQuestions?: string[];
+          };
+
+          reply =
+            typeof parsed.answer === "string"
+              ? parsed.answer.trim()
+              : "";
+
+          if (!reply) {
+            throw new Error(
+              "Gemini returned structured data without an answer."
+            );
+          }
+
+          structuredData = {
+            trip:
+              parsed.trip &&
+              typeof parsed.trip === "object"
+                ? parsed.trip
+                : {},
+
+            destinations:
+              Array.isArray(parsed.destinations)
+                ? parsed.destinations
+                : [],
+
+            hotels:
+              Array.isArray(parsed.hotels)
+                ? parsed.hotels
+                : [],
+
+            restaurants:
+              Array.isArray(parsed.restaurants)
+                ? parsed.restaurants
+                : [],
+
+            experiences:
+              Array.isArray(parsed.experiences)
+                ? parsed.experiences
+                : [],
+
+            followUpQuestions:
+              Array.isArray(parsed.followUpQuestions)
+                ? parsed.followUpQuestions
+                : [],
+          };
+
+          geminiAvailable = true;
         }
       } catch (error: unknown) {
         const errorObj =
@@ -1503,78 +1687,7 @@ export async function POST(
         );
     }
 
-    /*
-     * ------------------------------------------------------
-     * STRUCTURED DATA
-     * ------------------------------------------------------
-     */
 
-    let structuredData = {
-      trip: {} as TripSummary,
-
-      destinations:
-        [] as Destination[],
-
-      hotels:
-        [] as Recommendation[],
-
-      restaurants:
-        [] as Recommendation[],
-
-      experiences:
-        [] as Experience[],
-
-      followUpQuestions:
-        [] as string[],
-    };
-
-    /*
-     * Only extract when Gemini actually succeeded.
-     *
-     * This avoids making another Gemini request when quota has already
-     * failed.
-     */
-
-    if (geminiAvailable) {
-      try {
-        const extracted =
-          await extractTravelData(
-            reply,
-            message
-          );
-
-        structuredData = {
-          trip:
-            extracted.trip ??
-            {},
-
-          destinations:
-            extracted.destinations ??
-            [],
-
-          hotels:
-            extracted.hotels ??
-            [],
-
-          restaurants:
-            extracted.restaurants ??
-            [],
-
-          experiences:
-            extracted.experiences ??
-            [],
-
-          followUpQuestions:
-            extracted.followUpQuestions ??
-            [],
-        };
-      } catch (error) {
-        console.error(
-          "Structured travel extraction failed:",
-          error
-        );
-      }
-    }
 
     /*
      * ------------------------------------------------------
